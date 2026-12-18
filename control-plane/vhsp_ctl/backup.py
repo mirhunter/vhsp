@@ -465,8 +465,8 @@ def _tar_directory(src_dir: Path, dest_file: Path) -> None:
     verified directly, tarfile.add raised PermissionError partway through a
     real tenant's mail directory. sudo is already an established dependency
     for this exact class of problem (see _restore_into_existing_tenant's own
-    sudo find/chown). Root-owned tar output stays readable by this process
-    afterward under sudo's default umask (0022), no extra chown needed.
+    sudo find/chown). The archive is streamed to this process's own file, so
+    it is owned by this user and needs no chown afterward.
 
     Goes through deploy/vhsp-backup-tar, a root-owned wrapper script that
     validates its own arguments, rather than a raw `sudo tar` call -- the
@@ -477,10 +477,17 @@ def _tar_directory(src_dir: Path, dest_file: Path) -> None:
     recovers the (slug, purpose) the script needs from src_dir, which is
     always TENANTS_DIR/slug/purpose (see _create_hardened_volume)."""
     slug, purpose = provisioner._split_tenant_host_path(str(src_dir))
-    result = subprocess.run(
-        ["sudo", "/usr/local/sbin/vhsp-backup-tar", slug, purpose, str(dest_file)],
-        capture_output=True,
-    )
+    # The wrapper writes the archive to its stdout and takes no destination:
+    # this process opens the file itself, as itself, refusing to follow a
+    # symlink at the destination. (Handing root a path to write let a swapped
+    # symlink turn that into an arbitrary root file overwrite -- see the
+    # wrapper's own header comment.)
+    fd = os.open(dest_file, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, "wb") as out:
+        result = subprocess.run(
+            ["sudo", "/usr/local/sbin/vhsp-backup-tar", slug, purpose],
+            stdout=out, stderr=subprocess.PIPE,
+        )
     if result.returncode != 0:
         raise BackupError(f"tar failed for {src_dir}: {result.stderr.decode(errors='replace').strip()}")
 

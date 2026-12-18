@@ -30,7 +30,11 @@ ssh_port="${2:?usage: vhsp-fail2ban-tenant-jail <slug> <ssh_port> <install|remov
 action="${3:?usage: vhsp-fail2ban-tenant-jail <slug> <ssh_port> <install|remove>}"
 
 [[ "$slug" =~ ^[a-z0-9-]+$ ]] || { echo "invalid slug: $slug" >&2; exit 1; }
-[[ "$ssh_port" =~ ^[0-9]+$ ]] || { echo "invalid ssh_port: $ssh_port" >&2; exit 1; }
+# At most five digits (so the arithmetic below can't overflow), then a real port
+# number: a jail file with port = 0 or 99999999 would make `fail2ban-client reload`
+# reject configuration for every jail, not just this tenant's.
+[[ "$ssh_port" =~ ^[0-9]{1,5}$ ]] && (( 10#$ssh_port >= 1 && 10#$ssh_port <= 65535 )) \
+  || { echo "invalid ssh_port: $ssh_port" >&2; exit 1; }
 [[ "$action" =~ ^(install|remove)$ ]] || { echo "invalid action: $action (must be install or remove)" >&2; exit 1; }
 
 jail_file="$JAIL_DIR/vhsp-sftp-$slug.conf"

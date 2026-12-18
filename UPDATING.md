@@ -98,6 +98,22 @@ can be reinstalled directly when a release changes them:
 sudo install -o root -g root -m 0755 deploy/rendered/vhsp-<script> /usr/local/sbin/
 ```
 
+**Upgrading from a release before the 2026-12 security review?** Two
+wrappers changed and must be reinstalled, and one new file must exist:
+
+```
+sudo install -o root -g root -m 0755 deploy/rendered/vhsp-mcp-toggle deploy/rendered/vhsp-backup-tar \
+  deploy/rendered/vhsp-fail2ban-tenant-jail /usr/local/sbin/
+sudo install -d -o root -g root -m 0755 /usr/local/share/vhsp
+sudo install -o root -g root -m 0644 deploy/rendered/vhsp-mcp.service /usr/local/share/vhsp/
+```
+
+The MCP toggle no longer installs its unit from your checkout (a file the
+control-plane user can write) but from the root-owned copy above. Skip
+the last two lines only if you have never enabled MCP. Reinstall
+`vhsp-backup-tar` together with the code update: the new `backup.py` and the
+old wrapper (which wrote its own destination file) don't work together.
+
 If the sudoers grant changed, stage and validate it before it goes live —
 a malformed file in `/etc/sudoers.d/` can lock sudo out of the host
 entirely:

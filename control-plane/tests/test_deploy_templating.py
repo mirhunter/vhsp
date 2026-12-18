@@ -141,11 +141,17 @@ def test_renderer_rejects_names_that_would_corrupt_sudoers(tmp_path, bad_user):
 
 
 @pytest.mark.skipif(not shutil.which("bash"), reason="needs bash")
-def test_mcp_toggle_installs_the_rendered_unit_not_the_template(tmp_path):
-    """Enabling MCP from the admin UI is the one path where a repo file
-    becomes an installed systemd unit with no operator install step, so
-    it must read from rendered/ -- pointing at the template would install
-    a unit naming a user that doesn't exist."""
+def test_mcp_toggle_installs_a_root_owned_rendered_unit_not_the_template(tmp_path):
+    """Enabling MCP from the admin UI is the one path where a file becomes an
+    installed systemd unit with no operator install step. Two things must hold:
+
+    * it installs the RENDERED unit -- the template names a user that doesn't
+      exist -- and still refuses one that somehow has placeholders; and
+    * the source is a ROOT-OWNED copy the operator installed deliberately,
+      never a path under the control-plane user's own home. That user can
+      write anything under its home, so reading the unit from there let it
+      become root through the very sudo grant meant to be scoped.
+    """
     scratch = tmp_path / "deploy"
     shutil.copytree(DEPLOY, scratch)
     subprocess.run(
@@ -153,7 +159,8 @@ def test_mcp_toggle_installs_the_rendered_unit_not_the_template(tmp_path):
         capture_output=True, text=True, check=True,
     )
     toggle = (scratch / "rendered" / "vhsp-mcp-toggle").read_text()
-    assert "/deploy/rendered/vhsp-mcp.service" in toggle
     assert not PLACEHOLDER.search(toggle)
-    # And it still refuses to install a unit that somehow has placeholders.
+    assert 'UNIT_SRC="/usr/local/share/vhsp/vhsp-mcp.service"' in toggle
+    assert "/opt/svcuser" not in toggle, "the unit source must not be under the user's home"
     assert "unrendered placeholders" in toggle
+    assert "must be owned by root" in toggle

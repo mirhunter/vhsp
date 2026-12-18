@@ -92,6 +92,40 @@ def slugify(domain: str) -> str:
     return slug
 
 
+# Used with fullmatch(): an anchored `$` also matches just BEFORE a trailing
+# newline, which would let "a\n.com" through as three plain-looking labels.
+_DOMAIN_LABEL_RE = re.compile(r"[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?")
+
+
+def validate_domain(domain: str) -> str:
+    """Normalise (strip, lowercase) and strictly validate a tenant domain.
+
+    The domain is not just a label: it is interpolated verbatim into Traefik
+    router rules (Host(`...`)), nginx and mail configuration, container
+    environment, and the arguments of `dig`. Anything beyond a plain DNS name
+    -- a backtick or `||` in a Host() rule, a newline in a config file, a
+    leading `-` that dig would read as an option -- is injection into one of
+    those. Accepts only a hostname made of dot-separated LDH labels (letters,
+    digits, hyphens; none starting or ending with a hyphen; <= 63 octets each;
+    <= 253 in all), with at least two labels and a non-numeric last label (so
+    an IP address is refused). Internationalised names go in as punycode
+    (xn--...). Returns the normalised domain, or raises ProvisioningError."""
+    d = (domain or "").strip().lower()
+    labels = d.split(".")
+    if (
+        not d
+        or len(d) > 253
+        or len(labels) < 2
+        or not all(_DOMAIN_LABEL_RE.fullmatch(label) for label in labels)
+        or labels[-1].isdigit()
+    ):
+        raise ProvisioningError(
+            f"{domain!r} is not a valid domain name (use letters, digits and hyphens in "
+            "dot-separated labels, e.g. example.com; punycode for non-ASCII names)"
+        )
+    return d
+
+
 def _allocate_ssh_port() -> int:
     used = registry.used_ssh_ports()
     for port in range(SSH_PORT_RANGE[0], SSH_PORT_RANGE[1] + 1):
@@ -1273,6 +1307,7 @@ def _export_routing_table() -> None:
 
 
 def create_tenant(domain: str, actor: str = "cli") -> registry.Tenant:
+    domain = validate_domain(domain)  # before anything is built from it; see validate_domain
     if registry.get_tenant(domain):
         raise ProvisioningError(f"tenant for domain {domain!r} already exists")
 

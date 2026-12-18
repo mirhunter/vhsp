@@ -22,6 +22,7 @@ from datetime import datetime, timedelta, timezone
 from functools import wraps
 from pathlib import Path
 
+from urllib.parse import urlsplit
 from flask import Flask, abort, flash, get_flashed_messages, jsonify, redirect, render_template_string, request, session, url_for
 from markupsafe import Markup, escape
 
@@ -109,6 +110,28 @@ if ADMIN_TRUST_PROXY:
 if API_ENABLED:
     from vhsp_ctl.api import api_bp
     app.register_blueprint(api_bp, url_prefix="/api/v1")
+
+
+def _safe_next(target) -> str:
+    """Where to send someone after login: the `next` they asked for, but only
+    if it is a path on THIS site.
+
+    `next` comes from the query string, so anyone can put a link in front of a
+    user -- /login?next=https://evil.example/ -- and after they authenticate the
+    app would send them there, to a page that can say "your session expired, log
+    in again" (a credential-phishing relay). Accept only a same-site absolute
+    path: one leading "/", not "//" or "/\\" (browsers read both as
+    scheme-relative), no backslash or control characters, no scheme or host.
+    Anything else falls back to the index page."""
+    fallback = url_for("index")
+    if not isinstance(target, str) or not target.startswith("/") or target.startswith(("//", "/\\")):
+        return fallback
+    if "\\" in target or any(ord(c) < 0x20 or ord(c) == 0x7F for c in target):
+        return fallback
+    parts = urlsplit(target)
+    if parts.scheme or parts.netloc:
+        return fallback
+    return target
 
 
 def csrf_token() -> str:
@@ -789,14 +812,14 @@ def login():
                 # of WebAuthn/TOTP (or both) this operator has registered,
                 # that page offers.
                 session['pending_username'] = username
-                return redirect(url_for("login_2fa", next=request.args.get("next")))
+                return redirect(url_for("login_2fa", next=_safe_next(request.args.get("next"))))
             # No second factor registered yet -- e.g. this deployment's
             # very first-ever login, before there's anything to
             # challenge for. Log straight in; register one from /account
             # afterward to start requiring it.
             session['username'] = username
             audit.log_action("admin.login", username, username, ip=request.remote_addr)
-            return redirect(request.args.get("next") or url_for("index"))
+            return redirect(_safe_next(request.args.get("next")))
         else:
             login_throttle.record_failure(username)
             audit.log_action("admin.login_failed", username, username, ip=request.remote_addr)
@@ -841,7 +864,7 @@ def login_2fa():
                 session.pop('pending_username', None)
                 session['username'] = pending
                 audit.log_action("admin.login", pending, pending, ip=request.remote_addr)
-                return redirect(request.args.get("next") or url_for("index"))
+                return redirect(_safe_next(request.args.get("next")))
             login_throttle.record_failure(pending)
             audit.log_action("admin.login_failed", pending, pending, ip=request.remote_addr)
             error = "That code didn't verify -- check the time on your phone/authenticator and try again."
@@ -930,7 +953,7 @@ def webauthn_authenticate_complete():
         session.pop('webauthn_state', None)
         session['username'] = session.pop('pending_username')
         audit.log_action("admin.login", session['username'], session['username'], ip=request.remote_addr)
-        return jsonify(ok=True, next=request.args.get("next") or url_for("index"))
+        return jsonify(ok=True, next=_safe_next(request.args.get("next")))
     audit.log_action("admin.login_failed", pending, pending, ip=request.remote_addr)
     return jsonify(ok=False, error="Security key verification failed."), 400
 
@@ -1699,10 +1722,10 @@ def tenant_create():
         return redirect(url_for("index"))
     domain = request.form["domain"].strip()
     try:
-        provisioner.create_tenant(domain, actor=f"admin-ui:{session['username']}")
+        tenant = provisioner.create_tenant(domain, actor=f"admin-ui:{session['username']}")
     except provisioner.ProvisioningError as e:
         return render("<p class='danger'>error: {{ e }}</p><p><a href='{{ url_for('index') }}'>back</a></p>", e=str(e)), 400
-    return redirect(url_for("tenant_detail", domain=domain))
+    return redirect(url_for("tenant_detail", domain=tenant.domain))  # the normalised form
 
 
 @app.route("/tenants/<domain>")
