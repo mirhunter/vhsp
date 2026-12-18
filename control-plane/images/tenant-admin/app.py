@@ -138,6 +138,7 @@ import pymysql
 import pyotp
 import qrcode
 import qrcode.image.svg
+from urllib.parse import urlsplit
 from flask import Flask, abort, jsonify, redirect, render_template_string, request, send_file, session, url_for
 from passlib.hash import apr_md5_crypt, sha512_crypt
 from werkzeug.middleware.proxy_fix import ProxyFix
@@ -1759,6 +1760,28 @@ LOGIN_PAGE_BODY = """
 """
 
 
+def _safe_next(target) -> str:
+    """Where to send someone after login: the `next` they asked for, but only
+    if it is a path on THIS site.
+
+    `next` comes from the query string, so anyone can put a link in front of a
+    user -- /login?next=https://evil.example/ -- and after they authenticate the
+    app would send them there, to a page that can say "your session expired, log
+    in again" (a credential-phishing relay). Accept only a same-site absolute
+    path: one leading "/", not "//" or "/\\" (browsers read both as
+    scheme-relative), no backslash or control characters, no scheme or host.
+    Anything else falls back to the index page."""
+    fallback = url_for("index")
+    if not isinstance(target, str) or not target.startswith("/") or target.startswith(("//", "/\\")):
+        return fallback
+    if "\\" in target or any(ord(c) < 0x20 or ord(c) == 0x7F for c in target):
+        return fallback
+    parts = urlsplit(target)
+    if parts.scheme or parts.netloc:
+        return fallback
+    return target
+
+
 @app.route("/login", methods=["GET", "POST"])
 def login():
     error = None
@@ -1782,10 +1805,10 @@ def login():
                 session["pending_username"] = username
                 audit_log("panel.login_password_ok_2fa_pending",
                           actor=username, ip=request.remote_addr)
-                return redirect(url_for("login_2fa", next=request.args.get("next")))
+                return redirect(url_for("login_2fa", next=_safe_next(request.args.get("next"))))
             session["username"] = username
             audit_log("panel.login", actor=username, ip=request.remote_addr)
-            return redirect(request.args.get("next") or url_for("index"))
+            return redirect(_safe_next(request.args.get("next")))
         else:
             _login_record_failure(username)
             # Records the attempted username, never the password. Same
@@ -1815,7 +1838,7 @@ def login_2fa():
                 session.pop("pending_username", None)
                 session["username"] = pending
                 audit_log("panel.login_2fa_totp", actor=pending, ip=request.remote_addr)
-                return redirect(request.args.get("next") or url_for("index"))
+                return redirect(_safe_next(request.args.get("next")))
             _login_record_failure(pending)
             audit_log("panel.login_2fa_failed", actor=pending, ip=request.remote_addr,
                       detail={"factor": "totp"})
@@ -1902,7 +1925,7 @@ def webauthn_authenticate_complete():
     session.pop("webauthn_state", None)
     session["username"] = session.pop("pending_username")
     audit_log("panel.login_2fa_webauthn", actor=session["username"], ip=request.remote_addr)
-    return jsonify(ok=True, next=request.args.get("next") or url_for("index"))
+    return jsonify(ok=True, next=_safe_next(request.args.get("next")))
 
 
 @app.route("/operator-access", methods=["POST"])

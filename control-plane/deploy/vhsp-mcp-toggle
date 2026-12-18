@@ -16,27 +16,48 @@
 # Args: <enable|disable>
 set -euo pipefail
 
-# Points at the RENDERED unit (deploy/rendered/), never the committed
-# template beside it -- the template still contains __VHSP_USER__ /
-# __VHSP_HOME__ placeholders, and installing that as a real unit would
-# produce a service systemd can't start (no such user). This script is
-# itself rendered by deploy/vhsp-render, so the path below is already
-# concrete by the time it's installed to /usr/local/sbin.
-#
-# This is the one path where a repo file becomes an installed unit
-# automatically, without an operator running an install step: enabling
-# MCP from the admin UI calls this. That makes the template/rendered
-# distinction load-bearing rather than cosmetic.
-UNIT_SRC="__VHSP_HOME__/vhsp-control-plane/deploy/rendered/vhsp-mcp.service"
+# SECURITY: the unit source must NOT be a file the control-plane user can
+# write. This script runs as root and installs whatever it is pointed at
+# into /etc/systemd/system, so a source under __VHSP_USER__'s home (the old
+# deploy/rendered/ path) let anyone who got code execution as that user
+# write `User=root` plus an arbitrary ExecStart there and then run
+# `sudo vhsp-mcp-toggle enable` -- root, via the very sudo grant that is
+# supposed to be scoped. The source is therefore a root-owned copy the
+# OPERATOR installs deliberately (DEPLOYMENT.md), and this script refuses it
+# unless it, and the directory holding it, are root-owned and not writable
+# by group or other. The rendered/ template distinction stays load-bearing
+# too (an unrendered placeholder is a unit systemd can't start), checked below.
+UNIT_SRC="/usr/local/share/vhsp/vhsp-mcp.service"
 UNIT_DEST="/etc/systemd/system/vhsp-mcp.service"
+
+# The only uid allowed to own UNIT_SRC and its directory. Tests rewrite this
+# line in a COPY of the script to run it unprivileged; there is deliberately
+# no environment-variable override (a sudo caller must not be able to
+# redirect the trust anchor).
+TRUSTED_UID=0
+
+# path owned by TRUSTED_UID, not a symlink, not group/other-writable
+trusted_path() {
+  local p="$1" owner mode
+  [[ ! -L "$p" ]] || return 1
+  owner="$(stat -c '%u' -- "$p")" || return 1
+  mode="$(stat -c '%a' -- "$p")" || return 1
+  [[ "$owner" == "$TRUSTED_UID" ]] || return 1
+  (( (8#$mode & 8#022) == 0 )) || return 1
+}
 
 action="${1:?usage: vhsp-mcp-toggle <enable|disable>}"
 
 case "$action" in
   enable)
-    [[ -f "$UNIT_SRC" ]] || {
+    [[ -f "$UNIT_SRC" && ! -L "$UNIT_SRC" ]] || {
       echo "unit source not found: $UNIT_SRC" >&2
-      echo "run deploy/vhsp-render on this host first (see DEPLOYMENT.md)" >&2
+      echo "install it as root first (see DEPLOYMENT.md, 'MCP')" >&2
+      exit 1
+    }
+    trusted_path "$UNIT_SRC" && trusted_path "$(dirname "$UNIT_SRC")" || {
+      echo "refusing to install $UNIT_SRC: it and its directory must be owned by root" >&2
+      echo "(uid $TRUSTED_UID), not symlinks, and not writable by group or other" >&2
       exit 1
     }
     grep -q '__VHSP_' "$UNIT_SRC" && {

@@ -694,12 +694,21 @@ further to install for this half.
 the toggle now installs/removes all three itself**, but needs two things
 in place first:
 
-1. `deploy/vhsp-mcp.service` present in this deployment's own checkout at
-   the path `deploy/vhsp-mcp-toggle` expects (`/home/<user>/vhsp-control-plane/deploy/vhsp-mcp.service`
-   by default -- open that wrapper script and update the hardcoded
-   `UNIT_SRC` constant if this deployment's checkout lives somewhere
-   else, same "hardcoded path constant, kept in sync by convention" note
-   every wrapper script under `deploy/` already carries).
+1. A **root-owned** copy of the rendered unit at
+   `/usr/local/share/vhsp/vhsp-mcp.service`, installed by you as root:
+   ```
+   ./deploy/vhsp-render --user "$VHSP_USER"
+   sudo install -d -o root -g root -m 0755 /usr/local/share/vhsp
+   sudo install -o root -g root -m 0644 deploy/rendered/vhsp-mcp.service /usr/local/share/vhsp/
+   ```
+   **Why not read it from the checkout?** `deploy/vhsp-mcp-toggle` runs as
+   root and installs this file into `/etc/systemd/system`. A copy under the
+   control-plane user's own home is a file that user can rewrite, so anyone
+   who got code execution as that user could set `User=root` and an
+   arbitrary `ExecStart`, then enable it through the sudo grant. The wrapper
+   now refuses a unit (or its directory) that isn't root-owned, isn't a
+   symlink, and is writable by anyone else. Re-run the `install` line above
+   after any release that changes the unit.
 2. The two new wrapper scripts and their sudoers grant, installed the
    same way as every other wrapper script here (see step 2's own
    pattern):
